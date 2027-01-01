@@ -36,6 +36,11 @@ class OAuthTests(unittest.IsolatedAsyncioTestCase):
         })
         self.env.start()
         self.addCleanup(self.env.stop)
+        # Isolate the real library's JWKS/key caches between tests, especially
+        # the simulated outage case (a warm cache can legitimately succeed).
+        self.jwks_client = patch.object(oauth, "JWKS", jwt.PyJWKClient(oauth.ISSUER + ".well-known/jwks.json"))
+        self.jwks_client.start()
+        self.addCleanup(self.jwks_client.stop)
         self.jwks = patch.object(oauth.JWKS, "fetch_data", return_value={"keys": [self.jwk]})
         self.jwks.start()
         self.addCleanup(self.jwks.stop)
