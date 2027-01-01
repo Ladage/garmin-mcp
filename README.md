@@ -4,7 +4,8 @@ A remote MCP server for your own Garmin Connect data, for Claude and ChatGPT on 
 
 This fork is a single-user OAuth-protected resource server. ChatGPT sends an Auth0
 access token; the server verifies its RS256 signature, issuer, audience, expiry,
-subject and scope before dispatching any tool. The Garmin Personal API key stays
+subject and scope before executing any tool. MCP initialization and catalog discovery
+are public metadata only; anonymous tool execution is blocked. The Garmin Personal API key stays
 server-side in Vercel. All Garmin tools remain read-only.
 
 ## Tools
@@ -48,15 +49,18 @@ resources; keep real secrets in Production only.
    closed; do not enter a key in Preview or Development.
 5. The public discovery document is
    `/.well-known/oauth-protected-resource/mcp` (also available at the root
-   variant). Unauthenticated MCP requests must return 401 with
-   `WWW-Authenticate` advertising that document and `read:garmin`.
+   variant). Anonymous initialization and tool listing are allowed; all other unauthenticated
+   MCP requests return 401 with `WWW-Authenticate` advertising that document and
+   `read:garmin`. Every tool declares OAuth and read-only metadata.
    Auth0 publishes its own authorization-server/OIDC metadata. Verify its
    advertised S256 support and `client_secret_post` before connecting.
 6. In ChatGPT create a custom MCP server using the resource URL above,
    **OAuth**, User-Defined OAuth Client, the Auth0 app's client ID and secret,
    `client_secret_post` if asked, and `read:garmin` if a scope field is
    offered. Never put secrets in chat or URL query parameters. Sign in as
-   the configured user and test a read-only tool such as `hrv`.
+   the configured user, refresh the tool list, and test a read-only tool such as `hrv`.
+   If discovery still fails, inspect the Vercel `garmin_oauth:` diagnostic labels.
+   They contain no tokens, personal identifiers or Garmin payloads.
 7. If the Garmin key expires or is revoked, replace it in Vercel and redeploy.
    The OAuth client secret belongs in ChatGPT, not Vercel. The existing
    Garmin library temporarily caches the exchanged Garmin access token in
