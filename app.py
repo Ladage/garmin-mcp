@@ -1,26 +1,24 @@
 """Remote MCP server for your own Garmin Connect data.
 
-Clients authenticate by sending their Garmin Personal API key as
-`Authorization: Bearer <key>`. The server stores no secrets: it exchanges the
-key for a 24h Garmin access token (cached per key in /tmp) and reads data.
+Clients authenticate with an Auth0 access token. The single user's Garmin
+Personal API key is configured server-side and exchanged for a 24h Garmin
+access token (cached in /tmp).
 
 One tool per endpoint in Garmin's Personal API spec, with the spec's parameters and defaults.
 """
 
 import hashlib
+import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
-import anyio.to_thread
 from garmin_personal_api import BearerToken, GarminPersonalApiClient, HttpError, PersonalApiAuthenticator
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from starlette.datastructures import Headers
-from starlette.responses import JSONResponse
-from starlette.types import ASGIApp, Receive, Scope, Send
 
 from fit import parse_activity_archive
+from oauth import require_oauth
 
 mcp = MCPServer(
     "garmin",
@@ -29,12 +27,6 @@ mcp = MCPServer(
         "Dates are YYYY-MM-DD in the user's local calendar. Range tools state their maximum span."
     ),
 )
-
-
-def api_key_from(authorization: str | None) -> str | None:
-    if authorization is None or not authorization.startswith("Bearer "):
-        return None
-    return authorization.removeprefix("Bearer ").strip() or None
 
 
 def obtain_token(api_key: str) -> BearerToken:
@@ -48,21 +40,20 @@ def obtain_token(api_key: str) -> BearerToken:
 
 @contextmanager
 def garmin(ctx: Context) -> Iterator[GarminPersonalApiClient]:
-    headers = ctx.headers or {}
-    api_key = api_key_from(headers.get("authorization"))
-    if api_key is None:
-        raise RuntimeError("require_garmin_key should have rejected a request without a key")
+    api_key = os.environ.get("GARMIN_API_KEY", "").strip()
+    if not api_key:
+        raise ToolError("Garmin is not configured.")
     try:
         token = obtain_token(api_key)
     except HttpError as error:
         raise ToolError(
             f"Garmin rejected the API key (HTTP {error.status_code}). It may be wrong, expired or deleted."
-        ) from error
+        ) from None
     with GarminPersonalApiClient(token.access_token) as client:
         try:
             yield client
         except HttpError as error:
-            raise ToolError(f"Garmin API error (HTTP {error.status_code}): {error.response_text[:500]}") from error
+            raise ToolError(f"Garmin API error (HTTP {error.status_code}).") from None
 
 
 def query(params: dict[str, Any]) -> dict[str, Any]:
@@ -398,39 +389,6 @@ def profile_settings(ctx: Context) -> Any:
     return fetch(ctx, "/userprofile-service/userprofile/settings")
 
 
-def unauthorized(message: str) -> JSONResponse:
-    return JSONResponse(
-        {"error": "unauthorized", "message": message},
-        status_code=401,
-        headers={"WWW-Authenticate": 'Bearer realm="garmin-mcp"'},
-    )
-
-
-def require_garmin_key(app: ASGIApp) -> ASGIApp:
-    """Reject any HTTP request that doesn't carry a Garmin key Garmin accepts, before it reaches MCP."""
-
-    async def guarded(scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
-            await app(scope, receive, send)
-            return
-        api_key = api_key_from(Headers(scope=scope).get("authorization"))
-        if api_key is None:
-            response = unauthorized("Send your Garmin Personal API key as `Authorization: Bearer <key>`.")
-            await response(scope, receive, send)
-            return
-        try:
-            await anyio.to_thread.run_sync(obtain_token, api_key)
-        except HttpError as error:
-            if error.status_code not in (400, 401, 403):
-                raise
-            response = unauthorized("Garmin rejected the API key. It may be wrong, expired or deleted.")
-            await response(scope, receive, send)
-            return
-        await app(scope, receive, send)
-
-    return guarded
-
-
 # Serving on 0.0.0.0 turns off the SDK's localhost-only DNS-rebinding guard, which would reject the public host.
 mcp_app = mcp.streamable_http_app(stateless_http=True, json_response=True, host="0.0.0.0")
-app = require_garmin_key(mcp_app)
+app = require_oauth(mcp_app)
